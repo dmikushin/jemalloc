@@ -253,29 +253,50 @@ return ${func} ();
 endfunction()
 
 # ============================================================================
-# Compiler.
-if(NOT CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$")
-  message(FATAL_ERROR "jemalloc CMake port: the GNU-compatible compiler branch "
-          "of configure.ac is ported; '${CMAKE_C_COMPILER_ID}' (MSVC, Cray) is not.")
+# Compiler: AC_PROG_CC sets $GCC for a compiler that defines __GNUC__; when it
+# is not set, configure asks whether the compiler is MSVC (defines _MSC_VER).
+# clang-cl, CMake's MSVC frontend variant of Clang, defines _MSC_VER and not
+# __GNUC__, so configure takes its MSVC branches for it.
+if(CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang|IntelLLVM)$" AND
+   NOT CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  set(je_gcc 1)
+  set(je_msvc 0)
+else()
+  set(je_gcc 0)
+  je_program(src "" "\n#ifndef _MSC_VER\n  int fail[-1];\n#endif\n")
+  je_probe(msvc LANG C MODE compile SOURCE_VAR src)
+  set(je_msvc ${msvc})
+endif()
+if(NOT je_gcc AND NOT je_msvc)
+  message(FATAL_ERROR "jemalloc CMake port: the GCC and MSVC compiler branches "
+          "of configure.ac are ported; '${CMAKE_C_COMPILER_ID}' (Cray) is not.")
 endif()
 
-je_cflags_add(-std=gnu11)
-if(je_cflags_added STREQUAL "-std=gnu11")
-  je_ac_define(JEMALLOC_HAS_RESTRICT " ")
-  set(je_c_std gnu11)
-else()
-  je_cflags_add(-std=gnu99)
-  if(je_cflags_added STREQUAL "-std=gnu99")
+if(je_gcc)
+  je_cflags_add(-std=gnu11)
+  if(je_cflags_added STREQUAL "-std=gnu11")
     je_ac_define(JEMALLOC_HAS_RESTRICT " ")
-    set(je_c_std gnu99)
+    set(je_c_std gnu11)
+  else()
+    je_cflags_add(-std=gnu99)
+    if(je_cflags_added STREQUAL "-std=gnu99")
+      je_ac_define(JEMALLOC_HAS_RESTRICT " ")
+      set(je_c_std gnu99)
+    endif()
   endif()
+  foreach(flag -Werror=unknown-warning-option -Wall -Wextra -Wshorten-64-to-32
+               -Wsign-compare -Wundef -Wno-format-zero-length -Wpointer-arith
+               -Wno-missing-braces -Wno-missing-field-initializers
+               -Wno-missing-attributes -pipe -g3)
+    je_cflags_add(${flag})
+  endforeach()
+else()
+  # CC="$CC -nologo": CMake's MSVC rules pass -nologo already.
+  foreach(flag -Zi -MT -W3 -FS)
+    je_cflags_add(${flag})
+  endforeach()
+  list(APPEND JE_CPPFLAGS -I${je_src}/include/msvc_compat)
 endif()
-foreach(flag -Werror=unknown-warning-option -Wall -Wextra -Wshorten-64-to-32
-             -Wsign-compare -Wundef -Wno-format-zero-length -Wpointer-arith
-             -Wno-missing-braces -Wno-missing-field-initializers
-             -Wno-missing-attributes -pipe -g3)
-  je_cflags_add(${flag})
-endforeach()
 
 # --disable-cxx
 set(je_enable_cxx 0)
@@ -333,6 +354,13 @@ if(CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
   je_ac_define(JEMALLOC_BIG_ENDIAN " ")
 endif()
 
+if(je_msvc)
+  je_check_header(have_inttypes_h inttypes.h)
+  if(NOT have_inttypes_h)
+    list(APPEND JE_CPPFLAGS -I${je_src}/include/msvc_compat/C99)
+  endif()
+endif()
+
 # AC_CHECK_SIZEOF
 include(CheckTypeSize)
 foreach(pair "void *:PTR" "int:INT" "long:LONG" "long long:LONG_LONG" "intmax_t:INTMAX_T")
@@ -354,7 +382,11 @@ foreach(pair "void *:PTR" "int:INT" "long:LONG" "long long:LONG_LONG" "intmax_t:
     message(FATAL_ERROR "Unsupported pointer size: ${size}")
   endif()
   set(LG_SIZEOF_${tag} ${lg})
-  je_ac_define(LG_SIZEOF_${tag} ${lg})
+  if(tag STREQUAL "PTR" AND je_msvc)
+    je_ac_define(LG_SIZEOF_PTR LG_SIZEOF_PTR_WIN)
+  else()
+    je_ac_define(LG_SIZEOF_${tag} ${lg})
+  endif()
 endforeach()
 
 # AC_CANONICAL_HOST: host_cpu.
@@ -371,9 +403,16 @@ endif()
 set(CPU_SPINWAIT "")
 if(je_host_cpu MATCHES "^(i686|x86_64)$")
   set(HAVE_CPU_SPINWAIT 1)
-  je_compilable(pause "" "__asm__ volatile(\"pause\"); return 0;")
-  if(pause)
-    set(CPU_SPINWAIT "__asm__ volatile(\"pause\")")
+  if(je_msvc)
+    je_compilable(pause_msvc "" "_mm_pause(); return 0;")
+    if(pause_msvc)
+      set(CPU_SPINWAIT "_mm_pause()")
+    endif()
+  else()
+    je_compilable(pause "" "__asm__ volatile(\"pause\"); return 0;")
+    if(pause)
+      set(CPU_SPINWAIT "__asm__ volatile(\"pause\")")
+    endif()
   endif()
 elseif(je_host_cpu MATCHES "^(aarch64|arm.*)$")
   set(HAVE_CPU_SPINWAIT 1)
@@ -522,9 +561,17 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
   list(APPEND JE_CPPFLAGS -D_BSD_SOURCE)
   set(je_abi elf)
   set(je_force_lazy_lock 1)
+elseif(CMAKE_SYSTEM_NAME MATCHES "^(Windows|CYGWIN|MSYS)$")
+  # *-*-mingw* | *-*-cygwin*
+  set(je_abi pecoff)
+  set(je_force_tls 0)
+  set(je_maps_coalesce 0)
+  if(je_msvc)
+    set(je_dllexport 1)
+  endif()
 else()
-  message(FATAL_ERROR "jemalloc CMake port: the Linux and FreeBSD branches of "
-          "configure.ac's host case are ported; '${CMAKE_SYSTEM_NAME}' is not.")
+  message(FATAL_ERROR "jemalloc CMake port: the Linux, FreeBSD and mingw/cygwin "
+          "branches of configure.ac's host case are ported; '${CMAKE_SYSTEM_NAME}' is not.")
 endif()
 
 # malloc_usable_size() const argument
@@ -540,22 +587,26 @@ if(have_malloc_h)
 endif()
 je_ac_define(JEMALLOC_USABLE_SIZE_CONST "${JEMALLOC_USABLE_SIZE_CONST}")
 
-# Determine whether libm must be linked to use log(3).
-je_search_libs(search_log log m)
-if(search_log_lib STREQUAL "")
-  message(FATAL_ERROR "Missing math functions")
-elseif(search_log_lib STREQUAL "none required")
+# Determine whether libm must be linked to use log(3); MSVC always has log().
+if(je_msvc)
   set(JE_LM "")
 else()
-  set(JE_LM ${search_log_lib})
-  list(PREPEND JE_LIBS ${search_log_lib})
+  je_search_libs(search_log log m)
+  if(search_log_lib STREQUAL "")
+    message(FATAL_ERROR "Missing math functions")
+  elseif(search_log_lib STREQUAL "none required")
+    set(JE_LM "")
+  else()
+    set(JE_LM ${search_log_lib})
+    list(PREPEND JE_LIBS ${search_log_lib})
+  endif()
 endif()
 
 # Attributes.
 je_compilable(attribute "static __attribute__((unused)) void foo(void){}" "")
 if(attribute)
   je_ac_define(JEMALLOC_HAVE_ATTR " ")
-  if(je_abi STREQUAL "elf")
+  if(je_gcc AND je_abi STREQUAL "elf")
     je_cflags_add(-fvisibility=hidden)
     je_cxxflags_add(-fvisibility=hidden)
   endif()
@@ -699,6 +750,10 @@ if(JEMALLOC_PREFIX STREQUAL "")
   endforeach()
 endif()
 
+if(je_abi STREQUAL "pecoff")
+  list(APPEND je_wrap_syms tls_callback)
+endif()
+
 set(JEMALLOC_PRIVATE_NAMESPACE "${JEMALLOC_PRIVATE_NAMESPACE_PREFIX}je_")
 je_ac_define(JEMALLOC_PRIVATE_NAMESPACE ${JEMALLOC_PRIVATE_NAMESPACE})
 set(private_namespace "${JEMALLOC_PRIVATE_NAMESPACE}")
@@ -710,10 +765,13 @@ set(je_ "je_")
 # Build options.
 if(JEMALLOC_DEBUG)
   je_ac_define(JEMALLOC_DEBUG " ")
-else()
+elseif(je_gcc)
   je_cflags_add(-O3)
   je_cxxflags_add(-O3)
   je_cflags_add(-funroll-loops)
+else()
+  je_cflags_add(-O2)
+  je_cxxflags_add(-O2)
 endif()
 if(JEMALLOC_STATS)
   je_ac_define(JEMALLOC_STATS " ")
@@ -969,6 +1027,7 @@ je_ac_define(LG_HUGEPAGE ${LG_HUGEPAGE})
 # pthreads.
 set(je_have_pthread 0)
 set(je_have_dlsym 0)
+if(NOT je_abi STREQUAL "pecoff")
 je_ac_define(JEMALLOC_HAVE_PTHREAD " ")
 je_check_header(have_pthread_h pthread.h)
 if(NOT have_pthread_h)
@@ -1059,6 +1118,7 @@ je_run_or_no(pthread_cond_timedwait_monotonic "
 if(pthread_cond_timedwait_monotonic)
   je_ac_define(JEMALLOC_HAVE_PTHREAD_COND_TIMEDWAIT_MONOTONIC " ")
 endif()
+endif()  # abi != pecoff
 
 list(APPEND JE_CPPFLAGS -D_REENTRANT)
 
@@ -1140,6 +1200,10 @@ if(JEMALLOC_LAZY_LOCK STREQUAL "")
 elseif(JEMALLOC_LAZY_LOCK)
   set(je_enable_lazy_lock 1)
 else()
+  set(je_enable_lazy_lock 0)
+endif()
+if(je_enable_lazy_lock AND je_abi STREQUAL "pecoff")
+  message(STATUS "jemalloc: forcing no lazy-lock because thread creation monitoring is unimplemented")
   set(je_enable_lazy_lock 0)
 endif()
 if(je_enable_lazy_lock)
