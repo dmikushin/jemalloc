@@ -4,10 +4,12 @@
 #   $(DUMP_SYMS) <obj> | awk -f private_symbols[_jet].awk > <obj>.sym
 #   private_namespace.sh <all .sym files> > private_namespace[_jet].gen.h
 #   cp private_namespace[_jet].gen.h private_namespace[_jet].h   (if changed)
-# with the awk filter of private_symbols.sh written out here: keep the
-# 'nm -a' lines with three fields whose type is one of ABCDGRSTVW, whose name
-# is not an exported symbol and consists of [A-Za-z0-9_] only, and strip the
-# platform symbol prefix.  (The dumpbin branch of the awk script serves
+# with DUMP_SYMS = 'nm -P -t d' (POSIX output: name, type, value[, size]) and
+# the awk filter of private_symbols.sh written out here: keep the lines with
+# three or four fields whose type is one of ABCDGLNRSTVW, whose name is not an
+# exported symbol and is a C identifier, and whose value is a decimal number,
+# and strip the platform symbol prefix.  (GNU nm omits the size field when the
+# ELF symbol size is zero.)  (The dumpbin branch of the awk script serves
 # Windows/cygwin and is not reproduced.)
 #
 # Inputs (-D):
@@ -28,12 +30,12 @@ endforeach()
 string(LENGTH "${SYM_PREFIX}" prefix_len)
 set(text "")
 foreach(obj IN LISTS OBJECTS)
-  execute_process(COMMAND "${NM}" -a "${obj}"
+  execute_process(COMMAND "${NM}" -P -t d "${obj}"
                   OUTPUT_VARIABLE dump
                   RESULT_VARIABLE rc
                   ERROR_VARIABLE err)
   if(NOT rc EQUAL 0)
-    message(FATAL_ERROR "JemallocPrivateNamespace: '${NM} -a ${obj}' failed (${rc}): ${err}")
+    message(FATAL_ERROR "JemallocPrivateNamespace: '${NM} -P -t d ${obj}' failed (${rc}): ${err}")
   endif()
   string(REPLACE ";" "" dump "${dump}")
   string(REPLACE "\n" ";" dump "${dump}")
@@ -41,18 +43,22 @@ foreach(obj IN LISTS OBJECTS)
     string(STRIP "${line}" line)
     string(REGEX REPLACE "[ \t]+" ";" fields "${line}")
     list(LENGTH fields nf)
-    if(NOT nf EQUAL 3)
+    if(NOT nf EQUAL 3 AND NOT nf EQUAL 4)
       continue()
     endif()
+    list(GET fields 0 name)
     list(GET fields 1 type)
-    list(GET fields 2 name)
-    if(NOT type MATCHES "^[ABCDGRSTVW]$")
+    list(GET fields 2 value)
+    if(NOT type MATCHES "^[ABCDGLNRSTVW]$")
       continue()
     endif()
     if(DEFINED _je_exported_${name})
       continue()
     endif()
-    if(NOT name MATCHES "^[A-Za-z0-9_]+$")
+    if(NOT name MATCHES "^[A-Za-z_][A-Za-z0-9_]*$")
+      continue()
+    endif()
+    if(NOT value MATCHES "^[0-9]+$")
       continue()
     endif()
     string(SUBSTRING "${name}" ${prefix_len} -1 symbol)

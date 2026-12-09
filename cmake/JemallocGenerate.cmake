@@ -163,7 +163,9 @@ endfunction()
 function(je_gen_jemalloc_h dir out)
   set(text "#ifndef JEMALLOC_H_
 #define JEMALLOC_H_
+#if defined(__GNUC__) || defined(__clang__)
 #pragma GCC system_header
+#endif
 
 ")
   foreach(hdr jemalloc_defs.h jemalloc_rename.h jemalloc_macros.h

@@ -288,6 +288,8 @@ if(je_gcc)
                -Wsign-compare -Wundef -Wno-format-zero-length -Wpointer-arith
                -Wno-missing-braces -Wno-missing-field-initializers
                -Wno-missing-attributes -pipe -g3)
+    # configure.ac adds -g instead of -g3 on *-ibm-aix* (IBM APAR IJ51412);
+    # AIX is not among the ported hosts (see the host case below).
     je_cflags_add(${flag})
   endforeach()
 else()
@@ -420,6 +422,14 @@ elseif(je_host_cpu MATCHES "^(aarch64|arm.*)$")
   if(isb)
     set(CPU_SPINWAIT "__asm__ volatile(\"isb\")")
   endif()
+  # sb is cheaper still; used at run time on CPUs that implement it.
+  if(je_host_cpu STREQUAL "aarch64")
+    je_compilable(hwcap_sb "\n#include <sys/auxv.h>\n"
+      "\n\treturn (getauxval(AT_HWCAP) & HWCAP_SB) != 0;\n")
+    if(hwcap_sb)
+      je_ac_define(JEMALLOC_HAVE_HWCAP_SB " ")
+    endif()
+  endif()
 else()
   set(HAVE_CPU_SPINWAIT 0)
 endif()
@@ -490,7 +500,7 @@ typedef unsigned __int32 uint32_t;
 endif()
 je_ac_define(LG_VADDR ${LG_VADDR})
 
-# rdtscp / asm volatile / __int128 run probes (cross-compiling: "no").
+# rdtscp / asm volatile run probes (cross-compiling: "no").
 function(je_run_or_no var hcode mcode)
   if(CMAKE_CROSSCOMPILING)
     set(${var} 0 PARENT_SCOPE)
@@ -512,7 +522,9 @@ je_run_or_no(asm_volatile "\n"
 if(asm_volatile)
   je_ac_define(JEMALLOC_HAVE_ASM_VOLATILE " ")
 endif()
-je_run_or_no(int128 "\n" "      __int128 temp = 0;\n      return temp;\n")
+# __int128: a link test (AC_LINK_IFELSE), so it is detected when cross-compiling.
+je_program(src "\n" "      __int128 temp = 0;\n      return temp;\n")
+je_probe(int128 LANG C MODE link SOURCE_VAR src)
 if(int128)
   je_ac_define(JEMALLOC_HAVE_INT128 " ")
 endif()
@@ -612,12 +624,12 @@ if(attribute)
   endif()
 endif()
 
-# Probes run with -Werror (and -herror_on_warning when accepted) added
-# temporarily, as JE_CFLAGS_SAVE / JE_CFLAGS_RESTORE do.
+# Probes run with -Werror added temporarily, as JE_CFLAGS_SAVE /
+# JE_CFLAGS_RESTORE do.  (configure.ac adds -herror_on_warning as well, for the
+# Cray compiler only, which is not ported.)
 macro(je_werror_begin)
   set(_je_saved_cflags ${JE_CFLAGS})
   je_cflags_add(-Werror)
-  je_cflags_add(-herror_on_warning)
 endmacro()
 macro(je_werror_end)
   set(JE_CFLAGS ${_je_saved_cflags})
@@ -906,6 +918,34 @@ foreach(pair "JEMALLOC_XMALLOC:JEMALLOC_XMALLOC"
   endif()
 endforeach()
 
+# --enable-dynamic-page-size, --with-min-lg-page, --with-max-lg-page
+if(JEMALLOC_DYNAMIC_PAGE_SIZE)
+  je_ac_define(DYNAMIC_PAGE_SIZE " ")
+endif()
+foreach(pair "MIN_LG_PAGE:min-lg-page:12" "MAX_LG_PAGE:max-lg-page:16")
+  string(REPLACE ":" ";" pair "${pair}")
+  list(GET pair 0 var)
+  list(GET pair 1 switch)
+  list(GET pair 2 default)
+  if(JEMALLOC_${var} STREQUAL "")
+    set(${var} ${default})
+  else()
+    if(NOT JEMALLOC_DYNAMIC_PAGE_SIZE)
+      message(FATAL_ERROR "JEMALLOC_${var} (--with-${switch}) should only be used with "
+              "JEMALLOC_DYNAMIC_PAGE_SIZE (--enable-dynamic-page-size)")
+    endif()
+    set(${var} "${JEMALLOC_${var}}")
+  endif()
+  if(NOT ${var} MATCHES "^1[2-6]$")
+    message(FATAL_ERROR "bad value ${${var}} for JEMALLOC_${var} (--with-${switch}); "
+            "must be 12, 13, 14, 15, or 16")
+  endif()
+  je_ac_define(${var} ${${var}})
+endforeach()
+if(MIN_LG_PAGE GREATER MAX_LG_PAGE)
+  message(FATAL_ERROR "MIN_LG_PAGE (${MIN_LG_PAGE}) must not be greater than MAX_LG_PAGE (${MAX_LG_PAGE})")
+endif()
+
 je_compilable(gcc_builtin_unreachable "\nvoid foo (void) {\n  __builtin_unreachable();\n}\n" "\n\t{\n\t\tfoo();\n\t}\n")
 if(gcc_builtin_unreachable)
   je_ac_define(JEMALLOC_INTERNAL_UNREACHABLE __builtin_unreachable)
@@ -944,8 +984,12 @@ if(NOT JEMALLOC_LG_SLAB_MAXREGS STREQUAL "")
   je_ac_define(CONFIG_LG_SLAB_MAXREGS ${JEMALLOC_LG_SLAB_MAXREGS})
 endif()
 
-# --with-lg-page
+# --with-lg-page (a value other than "detect" stands for the switch given)
 set(LG_PAGE "${JEMALLOC_LG_PAGE}")
+if(NOT LG_PAGE STREQUAL "detect" AND JEMALLOC_DYNAMIC_PAGE_SIZE)
+  message(FATAL_ERROR "JEMALLOC_LG_PAGE (--with-lg-page) should not be used with "
+          "JEMALLOC_DYNAMIC_PAGE_SIZE (--enable-dynamic-page-size)")
+endif()
 if(LG_PAGE STREQUAL "detect" AND je_host_cpu STREQUAL "aarch64"
    AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT je_host_libc STREQUAL "android")
   # aarch64-unknown-linux-*: configure's fixed default.
@@ -1020,6 +1064,11 @@ if(LG_HUGEPAGE STREQUAL "")
 endif()
 if(NOT LG_HUGEPAGE GREATER LG_PAGE)
   message(FATAL_ERROR "Huge page size (2^${LG_HUGEPAGE}) must be greater than page size (2^${LG_PAGE})")
+endif()
+# With a dynamic page size the runtime page size can grow to 2^MAX_LG_PAGE,
+# so that, rather than LG_PAGE, is what has to fit inside a huge page.
+if(JEMALLOC_DYNAMIC_PAGE_SIZE AND NOT LG_HUGEPAGE GREATER MAX_LG_PAGE)
+  message(FATAL_ERROR "Huge page size (2^${LG_HUGEPAGE}) must be at least max page size (2^${MAX_LG_PAGE})")
 endif()
 je_ac_define(LG_HUGEPAGE ${LG_HUGEPAGE})
 
@@ -1173,16 +1222,21 @@ foreach(pair "secure_getenv:JEMALLOC_HAVE_SECURE_GETENV"
     je_ac_define(${def} " ")
   endif()
 endforeach()
-je_check_func(func__malloc_thread_cleanup _malloc_thread_cleanup)
-if(func__malloc_thread_cleanup)
-  je_ac_define(JEMALLOC_MALLOC_THREAD_CLEANUP " ")
-  list(APPEND je_wrap_syms _malloc_thread_cleanup _malloc_tsd_cleanup_register)
-  set(je_force_tls 1)
-endif()
-je_check_func(func__pthread_mutex_init_calloc_cb _pthread_mutex_init_calloc_cb)
-if(func__pthread_mutex_init_calloc_cb)
-  je_ac_define(JEMALLOC_MUTEX_INIT_CB " ")
-  list(APPEND je_wrap_syms _malloc_prefork _malloc_postfork)
+# The BSD-specific hooks are a private contract between the threading library
+# and the libc malloc, defined unprefixed: only taken over when jemalloc is the
+# malloc (no prefix), else they would interpose the libc malloc's own.
+if(JEMALLOC_PREFIX STREQUAL "")
+  je_check_func(func__malloc_thread_cleanup _malloc_thread_cleanup)
+  if(func__malloc_thread_cleanup)
+    je_ac_define(JEMALLOC_MALLOC_THREAD_CLEANUP " ")
+    list(APPEND je_wrap_syms _malloc_thread_cleanup _malloc_tsd_cleanup_register)
+    set(je_force_tls 1)
+  endif()
+  je_check_func(func__pthread_mutex_init_calloc_cb _pthread_mutex_init_calloc_cb)
+  if(func__pthread_mutex_init_calloc_cb)
+    je_ac_define(JEMALLOC_MUTEX_INIT_CB " ")
+    list(APPEND je_wrap_syms _malloc_prefork _malloc_postfork)
+  endif()
 endif()
 je_check_func(func_memcntl memcntl)
 if(func_memcntl)
@@ -1459,22 +1513,41 @@ if(gettid)
   je_ac_define(JEMALLOC_HAVE_GETTID " ")
 endif()
 
+# strerror_r: AC_FUNC_STRERROR_R under -D_GNU_SOURCE.  It dereferences the
+# result, so an int return type fails to compile whatever the warnings.
 set(_je_saved_cflags ${JE_CFLAGS})
 je_cflags_add(-D_GNU_SOURCE)
-je_cflags_add(-Werror)
-je_cflags_add(-herror_on_warning)
-set(strerror_h "\n#include <errno.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n")
-je_compilable(strerror_r_returns_char_with_gnu_source "${strerror_h}" "
-  char *buffer = (char *) malloc(100);
-  char *error = strerror_r(EINVAL, buffer, 100);
-  printf(\"%s\\n\", error);
+# AC_CHECK_DECLS([strerror_r]) with AC_INCLUDES_DEFAULT.  (The extra options
+# of AC_C_UNDECLARED_BUILTIN are only computed in the Android branch of the
+# LG_PAGE section, so they are empty here.)
+set(includes_default "#include <stddef.h>")
+foreach(h stdio.h stdlib.h string.h inttypes.h stdint.h strings.h sys/types.h sys/stat.h unistd.h)
+  string(MAKE_C_IDENTIFIER "have_${h}" var)
+  je_check_header(${var} ${h})
+  if(${var})
+    string(APPEND includes_default "\n# include <${h}>")
+  endif()
+endforeach()
+je_program(src "${includes_default}" "#ifndef strerror_r\n#ifdef __cplusplus\n  (void) strerror_r;\n#else\n  (void) strerror_r;\n#endif\n#endif\n")
+je_probe(have_decl_strerror_r LANG C MODE compile SOURCE_VAR src)
+if(have_decl_strerror_r)
+  je_ac_define(HAVE_DECL_STRERROR_R 1)
+  je_ac_define(HAVE_STRERROR_R 1)
+  je_program(src "#include <string.h>" "
+\t  char buf[100];
+\t  char x = *strerror_r (0, buf, sizeof buf);
+\t  char *p = strerror_r (0, buf, sizeof buf);
+\t  return !p || x;
 ")
-if(NOT strerror_r_returns_char_with_gnu_source)
-  je_compilable(strerror_r_header_pass "${strerror_h}" "")
+  je_probe(func_strerror_r_char_p LANG C MODE compile SOURCE_VAR src)
+else()
+  je_ac_define(HAVE_DECL_STRERROR_R 0)
+  set(func_strerror_r_char_p 0)
+endif()
+if(func_strerror_r_char_p)
+  je_ac_define(STRERROR_R_CHAR_P 1)
 endif()
 set(JE_CFLAGS ${_je_saved_cflags})
-if(strerror_r_returns_char_with_gnu_source)
+if(func_strerror_r_char_p)
   je_ac_define(JEMALLOC_STRERROR_R_RETURNS_CHAR_WITH_GNU_SOURCE " ")
-elseif(NOT strerror_r_header_pass)
-  message(FATAL_ERROR "cannot determine return type of strerror_r")
 endif()

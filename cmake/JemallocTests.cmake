@@ -16,7 +16,9 @@ je_setup(jemalloc_jet)
 target_compile_definitions(jemalloc_jet PRIVATE JEMALLOC_JET)
 add_dependencies(jemalloc_jet jemalloc_jet_private_namespace)
 
-set(je_test_inc "${je_src}/test/include" "${je_bin}/test/include")
+# Generated test headers first: an in-tree configure can leave stale copies in
+# the source tree, which must not shadow the ones generated for this build.
+set(je_test_inc "${je_bin}/test/include" "${je_src}/test/include")
 
 # Test libraries (C_TESTLIB_SRCS) per flavor.
 set(je_testlib_srcs btalloc btalloc_0 btalloc_1 math mtx sleep SFMT test thd timer)
@@ -69,9 +71,15 @@ set(srcroot "${je_src}/")
 set(abs_srcroot "${je_src}/")
 set(enable_fill ${je_enable_fill})
 set(enable_prof ${je_enable_prof})
+if(JEMALLOC_XMALLOC)
+  set(enable_xmalloc 1)
+else()
+  set(enable_xmalloc 0)
+endif()
 set(exe "")
 je_config_file("${je_src}/test/test.sh.in" "${je_bin}/test/test.sh"
-               abi abs_objroot JEMALLOC_CPREFIX srcroot enable_fill enable_prof exe abs_srcroot)
+               abi abs_objroot JEMALLOC_CPREFIX srcroot enable_fill enable_xmalloc
+               enable_prof exe abs_srcroot)
 
 # je_add_test(<kind> <source> <C|CXX>)
 function(je_add_test kind source lang)
@@ -135,24 +143,28 @@ set(je_tests_unit
   bit_util buf_writer cache_bin ckh conf conf_init_0 conf_init_1
   conf_init_confirm conf_parse counter decay div double_free edata_cache emap
   emitter eset extent_dss extent_quantize fb fork fxp san san_prof san_bump
-  hash hpa hpa_central hpa_sec_integration hpa_thp_always
+  hash hpa hpa_central hpa_shard_set hpa_shard_set_conf hpa_shard_set_route
+  hpa_shard_set_stats hpa_sec_integration hpa_sec_stats hpa_thp_always
   hpa_vectorized_madvise hpa_vectorized_madvise_large_batch
-  hpa_background_thread hpa_pageslab_packing hpdata extent_alloc_flags huge
-  inspect jemalloc_init junk junk_alloc junk_free json_stats large_ralloc log
+  hpa_background_thread hpa_background_thread_sets hpa_pageslab_packing hpdata
+  extent_alloc_flags huge inspect jemalloc_init junk junk_alloc junk_free
+  json_stats json_stats_sets large_ralloc log
   mallctl malloc_conf_2 malloc_dispatch malloc_io math mpsc_queue mq mtx
   nstime ncached_max oversize_threshold pa pac pac_decay pac_sec_integration
-  pack pages peak percpu_arena_resume ph prng prof_accum prof_active
+  pack pages peak percpu_arena_init percpu_arena_map percpu_arena_resume ph prng prof_accum prof_active
   prof_gdump prof_hook prof_idump prof_log prof_mdump prof_recent prof_reset
   prof_small prof_stats prof_tctx prof_thread_name prof_sys_thread_name psset
   ql qr rb retained rtree safety_check sc sec SFMT size_check size_classes
-  slab smoothstep spin stats stats_print sz tcache_init tcache_max tcache_gc
+  slab smoothstep spin stats stats_print sz tcache_init tcache_max
+  tcache_max_disabled tcache_gc
   tcache_ncached_target test_hooks thread_event ticker tsd uaf witness zero
   zero_realloc_abort zero_realloc_free zero_realloc_alloc zero_reallocs)
 if(je_enable_prof)
   list(APPEND je_tests_unit arena_reset_prof)
 endif()
 set(je_tests_integration
-  aligned_alloc allocated extent free_sized malloc mallocx MALLOCX_ARENA
+  aligned_alloc alloc_errno allocated extent free_sized libc_malloc_threads
+  malloc mallocx MALLOCX_ARENA
   overflow posix_memalign rallocx sdallocx slab_sizes thread_arena
   thread_tcache_enabled xallocx)
 if(JEMALLOC_EXPERIMENTAL_SMALLOCX)

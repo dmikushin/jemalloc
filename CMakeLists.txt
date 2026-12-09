@@ -52,6 +52,11 @@ option(JEMALLOC_FORCE_GETENV "Use getenv over secure_getenv (--enable-force-gete
 option(JEMALLOC_OPT_SAFETY_CHECKS "Low-overhead checks in opt mode (--enable-opt-safety-checks)" OFF)
 option(JEMALLOC_OPT_SIZE_CHECKS "Sized-deallocation checks in opt mode (--enable-opt-size-checks)" OFF)
 option(JEMALLOC_UAF_DETECTION "Sampled use-after-free detection (--enable-uaf-detection)" OFF)
+option(JEMALLOC_DYNAMIC_PAGE_SIZE "Page size chosen at run time (--enable-dynamic-page-size)" OFF)
+set(JEMALLOC_MIN_LG_PAGE "" CACHE STRING
+    "Base 2 log of minimum dynamic page size, 12..16; empty = 12 (--with-min-lg-page)")
+set(JEMALLOC_MAX_LG_PAGE "" CACHE STRING
+    "Base 2 log of maximum dynamic page size, 12..16; empty = 16 (--with-max-lg-page)")
 set(JEMALLOC_LG_QUANTUM "" CACHE STRING "Base 2 log of minimum allocation alignment (--with-lg-quantum)")
 set(JEMALLOC_LG_SLAB_MAXREGS "" CACHE STRING "Base 2 log of maximum regions in a slab (--with-lg-slab-maxregs)")
 set(JEMALLOC_LG_PAGE "detect" CACHE STRING "Base 2 log of system page size (--with-lg-page)")
@@ -202,9 +207,9 @@ set(je_c_srcs
   jemalloc jemalloc_fork jemalloc_init arena arenas_management background_thread
   base bin bin_info bitmap buf_writer cache_bin ckh counter ctl decay div ecache
   edata edata_cache ehooks emap eset exp_grow extent extent_dss extent_mmap fxp
-  san san_bump hpa hpa_central hpa_hooks hpa_utils hpdata inspect large log
-  malloc_dispatch malloc_io conf mutex nstime pa pa_extra pac pages peak_event
-  prof prof_data prof_log prof_recent prof_stats prof_sys psset rtree
+  san san_bump hpa hpa_central hpa_hooks hpa_shard_set hpa_utils hpdata inspect
+  large log malloc_dispatch malloc_io conf mutex nstime pa pa_extra pac pages
+  peak_event percpu_arena prof prof_data prof_log prof_recent prof_stats prof_sys psset rtree
   safety_check sc sec stats sz tcache test_hooks thread_event
   thread_event_registry ticker tsd util witness)
 list(TRANSFORM je_c_srcs PREPEND "${je_src}/src/")
@@ -215,7 +220,9 @@ if(je_enable_cxx)
 endif()
 
 # Common compilation settings: configure's CFLAGS/CXXFLAGS/CPPFLAGS and the
-# include path -I$(objroot)include -I$(srcroot)include.  The language standard
+# include path -I$(objroot)include -I$(srcroot)include (Makefile.in's
+# INTERNAL_CPPFLAGS: CMake puts include directories before the flags, so the
+# in-tree headers come first, as there).  The language standard
 # is in the flags, so the targets' C/CXX_STANDARD stays unset.
 function(je_setup target)
   target_include_directories(${target} PRIVATE "${je_inc}" "${je_src}/include")
@@ -334,5 +341,5 @@ message(STATUS "jemalloc: CFLAGS   = ${JE_CFLAGS}")
 message(STATUS "jemalloc: CXXFLAGS = ${JE_CXXFLAGS}")
 message(STATUS "jemalloc: CPPFLAGS = ${JE_CPPFLAGS}")
 message(STATUS "jemalloc: LIBS     = ${JE_LIBS}")
-message(STATUS "jemalloc: LG_PAGE ${LG_PAGE}, LG_HUGEPAGE ${LG_HUGEPAGE}, LG_VADDR ${LG_VADDR}, "
+message(STATUS "jemalloc: LG_PAGE ${LG_PAGE}, MIN_LG_PAGE ${MIN_LG_PAGE}, MAX_LG_PAGE ${MAX_LG_PAGE}, LG_HUGEPAGE ${LG_HUGEPAGE}, LG_VADDR ${LG_VADDR}, "
                "prof ${je_enable_prof}, cxx ${je_enable_cxx}, static ${JEMALLOC_STATIC}, shared ${JEMALLOC_SHARED}")
