@@ -135,12 +135,16 @@ macro(je_cflags_add flag)
   endif()
 endmacro()
 
+# Without C++ (--disable-cxx) configure has no CXX, the probe cannot compile
+# and the flag is never added; the C++ language is not enabled here then.
 macro(je_cxxflags_add flag)
-  string(MAKE_C_IDENTIFIER "cxxflag_${flag}" _je_id)
-  je_program(_je_src "" "    return 0;")
-  je_probe(${_je_id} LANG CXX MODE compile SOURCE_VAR _je_src FLAGS ${flag})
-  if(${_je_id})
-    list(APPEND JE_CXXFLAGS ${flag})
+  if(je_enable_cxx)
+    string(MAKE_C_IDENTIFIER "cxxflag_${flag}" _je_id)
+    je_program(_je_src "" "    return 0;")
+    je_probe(${_je_id} LANG CXX MODE compile SOURCE_VAR _je_src FLAGS ${flag})
+    if(${_je_id})
+      list(APPEND JE_CXXFLAGS ${flag})
+    endif()
   endif()
 endmacro()
 
