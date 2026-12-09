@@ -18,3 +18,35 @@ jemalloc.
 The ChangeLog file contains a brief summary of changes for each release.
 
 URL: https://jemalloc.net/
+
+CMake build (fork github.com/dmitry-mikushin/jemalloc, branch "cmake")
+-----------------------------------------------------------------------
+
+This branch adds a CMake build that ports configure.ac and Makefile.in, so
+jemalloc can be embedded with add_subdirectory(<jemalloc> EXCLUDE_FROM_ALL)
+and linked as the target jemalloc::jemalloc (static by default).  The
+autotools build is untouched and remains the reference.
+
+  CMakeLists.txt                    options, version, generated headers, library
+  cmake/JemallocChecks.cmake        configure.ac's checks, in configure's order,
+                                    with the same probe programs and defines
+  cmake/JemallocGenerate.cmake      AC_CONFIG_HEADERS / AC_CONFIG_FILES and the
+                                    include/jemalloc/*.sh generators
+  cmake/JemallocPrivateNamespace.cmake
+                                    the nm | private_symbols.awk pipeline that
+                                    produces private_namespace[_jet].h
+  cmake/JemallocTests.cmake         Makefile.in's test programs, run by CTest
+                                    through test/test.sh
+
+Options are configure's switches with a JEMALLOC_ prefix and the same defaults
+(JEMALLOC_PREFIX, JEMALLOC_SHARED, JEMALLOC_DEBUG, JEMALLOC_PROF,
+JEMALLOC_INITIAL_EXEC_TLS, JEMALLOC_LG_PAGE, ...); see CMakeLists.txt.
+JEMALLOC_BUILD_TESTS=ON (with JEMALLOC_SHARED=ON) builds the test suite;
+"ctest -L check" corresponds to "make check", "ctest -L stress" to
+"make stress".
+
+Ported host branches: Linux (glibc, musl, Android) and FreeBSD, with a
+GNU-compatible compiler (GCC, Clang).  Not ported: Darwin, Windows/MSVC,
+Cray, other hosts (configuration stops with an error), documentation, the
+bin/ scripts and jemalloc.pc.  Generated headers differ from configure's only
+in the "Generated from ... by CMake." banner of the three config headers.
